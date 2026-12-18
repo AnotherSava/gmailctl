@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What /yolo and /wrap-up run before they commit here, and what the shared push step runs over the
-# tree a push would publish. The fork commits straight to master, and its GitHub Actions do not run
-# until they are enabled on the fork, so nothing else checks a change on its way in.
+# tree a push would publish. The fork commits straight to master, and its Go workflow runs only after
+# a push, so this is the one check a change meets before it reaches master.
 #
 # Steps:
 #   conventions  `check.py`, the rules this repo took on through /adopt.
