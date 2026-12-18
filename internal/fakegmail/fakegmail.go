@@ -43,6 +43,13 @@ var defaultLabels = stringset.New(
 // NewService returns a fake server that implements GMail APIs.
 func NewService(ctx context.Context, t *testing.T) *gmailv1.Service {
 	t.Helper()
+	return NewServiceWithMailbox(ctx, t, NewMailbox())
+}
+
+// NewServiceWithMailbox returns a fake server that also serves the messages
+// in the given mailbox.
+func NewServiceWithMailbox(ctx context.Context, t *testing.T, mb *Mailbox) *gmailv1.Service {
+	t.Helper()
 
 	srv := &gmailServer{
 		gmail{
@@ -51,6 +58,7 @@ func NewService(ctx context.Context, t *testing.T) *gmailv1.Service {
 			filters:    make(map[string]*gmailv1.Filter),
 			m:          &sync.Mutex{},
 		},
+		mb,
 	}
 	for _, dl := range defaultLabels.ToSlice() {
 		srv.labels[dl] = nil
@@ -71,6 +79,10 @@ func NewService(ctx context.Context, t *testing.T) *gmailv1.Service {
 		http.HandlerFunc(srv.HandleFiltersPost)).Methods(http.MethodPost)
 	mux.Handle("/gmail/v1/users/me/settings/filters/{id}",
 		http.HandlerFunc(srv.HandleFilterDelete)).Methods(http.MethodDelete)
+	mux.Handle("/gmail/v1/users/me/messages",
+		http.HandlerFunc(srv.HandleMessagesList)).Methods(http.MethodGet)
+	mux.Handle("/gmail/v1/users/me/messages/batchModify",
+		http.HandlerFunc(srv.HandleMessagesBatchModify)).Methods(http.MethodPost)
 
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
@@ -84,6 +96,7 @@ func NewService(ctx context.Context, t *testing.T) *gmailv1.Service {
 
 type gmailServer struct {
 	gmail
+	mailbox *Mailbox
 }
 
 func (g *gmailServer) HandleLabelsGet(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +220,8 @@ func (g *gmail) Labels() []*gmailv1.Label {
 	var res []*gmailv1.Label
 	for id, l := range g.labels {
 		if defaultLabels.Has(id) {
-			// Skip default labels.
+			// Gmail lists system labels too, named by their ID.
+			res = append(res, &gmailv1.Label{Id: id, Name: id, Type: "system"})
 			continue
 		}
 		res = append(res, l)

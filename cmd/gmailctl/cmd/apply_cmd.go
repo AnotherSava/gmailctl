@@ -104,12 +104,25 @@ func apply(path string, interactive, test bool) error {
 		}
 	}
 
-	if interactive && !askYN(os.Stdin, os.Stdout, "Do you want to apply them?") {
+	if applyBackfillDryRun {
+		return backfillDryRun(diff, upstream)
+	}
+	// Authorize backfill before applying, so a failed sign-in leaves the
+	// filters untouched rather than applied without their backfill.
+	bf, err := openBackfillIfRequested()
+	if err != nil {
+		return err
+	}
+
+	if interactive && !askYN(stdin, os.Stdout, "Do you want to apply them?") {
 		return nil
 	}
 
 	fmt.Println("Applying the changes...")
-	return papply.Apply(diff, gmailapi, applyRemoveLabels)
+	if err := papply.Apply(diff, gmailapi, applyRemoveLabels); err != nil {
+		return err
+	}
+	return backfillAfterApply(bf, gmailapi, diff.FiltersDiff.Added)
 }
 
 func configurationError(err error) error {

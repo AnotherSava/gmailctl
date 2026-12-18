@@ -10,6 +10,11 @@ import (
 	"github.com/mbrt/gmailctl/internal/errors"
 )
 
+// stdin is shared by every prompt of a command. askYN wraps its input in a
+// bufio.Reader, and a fresh one per prompt would swallow the answers to later
+// prompts when they arrive together, as they do from a pipe.
+var stdin = bufio.NewReader(os.Stdin)
+
 func askYN(in io.Reader, out io.Writer, prompt string) bool {
 	r := bufio.NewReader(in)
 	for {

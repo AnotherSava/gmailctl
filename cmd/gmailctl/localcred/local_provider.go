@@ -104,6 +104,9 @@ func (Provider) ResetConfig(cfgDir string) error {
 	if err := deleteFile(tokenPath(cfgDir)); err != nil {
 		return err
 	}
+	if err := deleteFile(backfillTokenPath(cfgDir)); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -113,15 +116,27 @@ func (Provider) RefreshToken(ctx context.Context, cfgDir string, port int) error
 		return errors.WithDetails(fmt.Errorf("invalid credentials: %w", err),
 			"Please run 'gmailctl init' to initialize the credentials.")
 	}
-	svc, err := openToken(ctx, auth, tokenPath(cfgDir))
-	if err != nil {
-		return setupToken(auth, tokenPath(cfgDir), port)
+	_, err = openWorkingToken(ctx, auth, tokenPath(cfgDir), port)
+	return err
+}
+
+// openWorkingToken opens the cached token at path and checks that Google
+// still accepts it, running the authorization flow again when the token is
+// missing, expired, revoked or lacks the scopes.
+func openWorkingToken(ctx context.Context, auth *api.Authenticator, path string, port int) (*gmail.Service, error) {
+	svc, err := openToken(ctx, auth, path)
+	if err == nil {
+		// Check whether the token works by getting a label.
+		_, err = svc.Users.Labels.Get("me", "INBOX").Context(ctx).Do()
+		if err == nil {
+			return svc, nil
+		}
+		stderrPrintf("The cached token in %s does not work: %v\n\n", path, err)
 	}
-	// Check whether the token works by getting a label.
-	if _, err := svc.Users.Labels.Get("me", "INBOX").Context(ctx).Do(); err != nil {
-		return setupToken(auth, tokenPath(cfgDir), port)
+	if err := setupToken(auth, path, port); err != nil {
+		return nil, err
 	}
-	return nil
+	return openToken(ctx, auth, path)
 }
 
 func openCredentials(path string) (*api.Authenticator, error) {

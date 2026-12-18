@@ -114,6 +114,7 @@ internal/engine/       # Core logic (no imports from cmd/)
   parser/              # Config → AST transformation
   filter/              # AST → Gmail API filters + diffing
   apply/               # Orchestration layer
+  backfill/            # Runs added filters against existing mail (fork-only)
   api/                 # Gmail API client wrapper
   label/               # Label management
   export/              # XML export for manual import

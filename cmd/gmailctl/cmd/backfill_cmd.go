@@ -1,0 +1,291 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"google.golang.org/api/gmail/v1"
+
+	"github.com/mbrt/gmailctl/internal/engine/api"
+	papply "github.com/mbrt/gmailctl/internal/engine/apply"
+	"github.com/mbrt/gmailctl/internal/engine/backfill"
+	exportapi "github.com/mbrt/gmailctl/internal/engine/export/api"
+	"github.com/mbrt/gmailctl/internal/engine/filter"
+	"github.com/mbrt/gmailctl/internal/errors"
+)
+
+// BackfillAPIProvider is implemented by API providers that can authorize
+// backfill, which needs the gmail.modify scope.
+type BackfillAPIProvider interface {
+	// BackfillService returns a Gmail service authorized with gmail.modify.
+	BackfillService(ctx context.Context, cfgDir string) (*gmail.Service, error)
+}
+
+var (
+	applyBackfill       bool
+	applyBackfillDryRun bool
+	applyBackfillMax    int
+	undoYes             bool
+)
+
+var backfillCmd = &cobra.Command{
+	Use:   "backfill",
+	Short: "Manage filter runs against existing mail",
+	Long: `Backfill runs are started by 'gmailctl apply --backfill', which runs
+each added or changed filter against mail already in the mailbox.
+Every run is logged in backfill-log.jsonl in the config directory.`,
+}
+
+var backfillUndoCmd = &cobra.Command{
+	Use:   "undo <run-id>",
+	Short: "Reverse the label changes of a backfill run",
+	Long: `The undo command reverses exactly the label changes a backfill run
+recorded in its log. A message the run did not change is not touched.`,
+	Args: cobra.ExactArgs(1),
+	Run: func(_ *cobra.Command, args []string) {
+		if err := undoBackfill(args[0], !undoYes); err != nil {
+			fatal(err)
+		}
+	},
+}
+
+func init() {
+	rootCmd.AddCommand(backfillCmd)
+	backfillCmd.AddCommand(backfillUndoCmd)
+	backfillUndoCmd.Flags().BoolVarP(&undoYes, "yes", "y", false, "don't ask for confirmation, just undo")
+
+	applyCmd.Flags().BoolVar(&applyBackfill, "backfill", false,
+		"after applying, run added and changed filters against existing mail")
+	applyCmd.Flags().BoolVar(&applyBackfillDryRun, "backfill-dry-run", false,
+		"show what --backfill would change, without applying anything")
+	applyCmd.Flags().IntVar(&applyBackfillMax, "backfill-max", 1000,
+		"ask before backfilling a filter that matches more messages than this")
+	applyCmd.MarkFlagsMutuallyExclusive("backfill", "backfill-dry-run")
+}
+
+func backfillLog() *backfill.Log {
+	return backfill.NewLog(path.Join(cfgDir, "backfill-log.jsonl"))
+}
+
+func openBackfill() (*backfill.Client, error) {
+	p, ok := APIProvider.(BackfillAPIProvider)
+	if !ok {
+		return nil, errors.New("this gmailctl build cannot authorize backfill")
+	}
+	svc, err := p.BackfillService(context.Background(), cfgDir)
+	if err != nil {
+		return nil, fmt.Errorf("authorizing backfill: %w", err)
+	}
+	return backfill.NewClient(svc), nil
+}
+
+// backfillDryRun reports what 'apply --backfill' would change, before
+// anything is applied. Labels the apply would create are planned as new.
+func backfillDryRun(diff papply.ConfigDiff, upstream papply.GmailConfig) error {
+	c, err := openBackfill()
+	if err != nil {
+		return err
+	}
+	added := diff.FiltersDiff.Added
+	lmap := backfill.DryRunLabelMap(upstream.Labels, added)
+	return runBackfill(c, added, lmap, true)
+}
+
+// openBackfillIfRequested authorizes backfill when --backfill is set, and
+// returns nil otherwise.
+func openBackfillIfRequested() (*backfill.Client, error) {
+	if !applyBackfill {
+		return nil, nil
+	}
+	return openBackfill()
+}
+
+// backfillAfterApply runs the filters the apply just created against
+// existing mail. It does nothing when c is nil, that is without --backfill.
+func backfillAfterApply(c *backfill.Client, gmailapi *api.GmailAPI, added filter.Filters) error {
+	if c == nil {
+		return nil
+	}
+	// Re-read labels: the apply may have created some.
+	labels, err := gmailapi.ListLabels()
+	if err != nil {
+		return fmt.Errorf("listing labels: %w", err)
+	}
+	return runBackfill(c, added, exportapi.NewLabelMap(labels), false)
+}
+
+func runBackfill(c *backfill.Client, fs filter.Filters, lmap exportapi.LabelMap, dryRun bool) error {
+	ctx := context.Background()
+	if len(fs) == 0 {
+		fmt.Println("\nBackfill: no added or changed filters.")
+		return nil
+	}
+
+	targets, err := backfill.NewTargets(fs, lmap)
+	if err != nil {
+		return fmt.Errorf("preparing backfill: %w", err)
+	}
+	fmt.Printf("\nBackfill: searching existing mail for %d added or changed filter(s)...\n", len(targets))
+	if err := backfill.FindMatches(ctx, c, targets); err != nil {
+		return err
+	}
+
+	included := selectTargets(targets, dryRun)
+	if len(included) == 0 {
+		fmt.Println("\nBackfill: nothing to change.")
+		return nil
+	}
+
+	plan, err := backfill.NewPlan(ctx, c, included)
+	if err != nil {
+		return err
+	}
+	return confirmAndExecute(ctx, c, plan, dryRun)
+}
+
+// selectTargets prints each target and returns those to plan: the ones with
+// matches, leaving out the ones over the cap that the user declines.
+func selectTargets(targets []backfill.Target, dryRun bool) []backfill.Target {
+	var included []backfill.Target
+	for i, t := range targets {
+		fmt.Printf("\n[%d] %s\n", i+1, t.Query)
+		if actions := t.Actions(); len(actions) > 0 {
+			fmt.Printf("    actions: %s\n", strings.Join(actions, ", "))
+		}
+		for _, s := range t.Skipped {
+			fmt.Printf("    skipped: %s\n", s)
+		}
+		if !t.Runnable() {
+			fmt.Println("    nothing to run against existing mail")
+			continue
+		}
+		fmt.Printf("    matches: %d message(s)\n", len(t.MessageIDs))
+		if len(t.MessageIDs) == 0 {
+			continue
+		}
+		if len(t.MessageIDs) > applyBackfillMax {
+			if dryRun {
+				fmt.Printf("    over the cap of %d: a real run asks before including this filter\n", applyBackfillMax)
+				continue
+			}
+			fmt.Printf("    That is over the cap of %d. A filter left out now cannot be backfilled by a later apply.\n", applyBackfillMax)
+			if !askYN(stdin, os.Stdout, "    Include this filter?") {
+				continue
+			}
+		}
+		included = append(included, t)
+	}
+	return included
+}
+
+func confirmAndExecute(ctx context.Context, c *backfill.Client, plan backfill.Plan, dryRun bool) error {
+	fmt.Println("\nBackfill changes:")
+	for _, tp := range plan {
+		fmt.Printf("  %s\n    %s\n", tp.Target.Query, describeTargetPlan(tp))
+	}
+	if plan.Empty() {
+		fmt.Println("\nBackfill: existing mail already matches; nothing to change.")
+		return nil
+	}
+	if dryRun {
+		fmt.Println("\nDry run: nothing has been changed.")
+		return nil
+	}
+	if !askYN(stdin, os.Stdout, "\nApply these changes to existing mail?") {
+		fmt.Println("Backfill skipped. A later apply will not backfill these filters.")
+		return nil
+	}
+
+	runID, err := backfill.Execute(ctx, c, plan, backfillLog(), time.Now())
+	if err != nil {
+		if runID != "" {
+			return errors.WithDetails(fmt.Errorf("backfill run %s stopped part way: %w", runID, err),
+				fmt.Sprintf("The changes made so far are logged; 'gmailctl backfill undo %s' reverses them.", runID))
+		}
+		return err
+	}
+	fmt.Printf("Backfill run %s done. To reverse it: gmailctl backfill undo %s\n", runID, runID)
+	return nil
+}
+
+func describeTargetPlan(tp backfill.TargetPlan) string {
+	if tp.Changed() == 0 {
+		return fmt.Sprintf("no changes (%d message(s) already match)", tp.Unchanged)
+	}
+	batches := make([]labelBatch, len(tp.Changes))
+	for i, c := range tp.Changes {
+		batches[i] = labelBatch{c.Add, c.Remove, len(c.MessageIDs)}
+	}
+	return fmt.Sprintf("%d message(s) change: %s; %d already match",
+		tp.Changed(), countChanges(batches), tp.Unchanged)
+}
+
+// labelBatch is a set of messages that got the same label changes.
+type labelBatch struct {
+	add, remove []backfill.LabelRef
+	messages    int
+}
+
+// countChanges sums, per label change, the messages it applies to, keeping
+// the order in which the changes first appear.
+func countChanges(batches []labelBatch) string {
+	var order []string
+	counts := map[string]int{}
+	note := func(l backfill.LabelRef, add bool, n int) {
+		d := backfill.Describe(l, add)
+		if _, ok := counts[d]; !ok {
+			order = append(order, d)
+		}
+		counts[d] += n
+	}
+	for _, b := range batches {
+		for _, l := range b.add {
+			note(l, true, b.messages)
+		}
+		for _, l := range b.remove {
+			note(l, false, b.messages)
+		}
+	}
+	parts := make([]string, len(order))
+	for i, d := range order {
+		parts[i] = fmt.Sprintf("%s %d", d, counts[d])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func undoBackfill(runID string, interactive bool) error {
+	log := backfillLog()
+	entries, err := backfill.RunEntries(log, runID)
+	if err != nil {
+		return err
+	}
+	// Undo reverses each change: what the run added is removed.
+	batches := make([]labelBatch, len(entries))
+	for i, e := range entries {
+		batches[i] = labelBatch{e.Removed, e.Added, len(e.MessageIDs)}
+	}
+	fmt.Printf("Undoing backfill run %s: %s\n", runID, countChanges(batches))
+	if interactive && !askYN(stdin, os.Stdout, "Do you want to undo it?") {
+		return nil
+	}
+
+	c, err := openBackfill()
+	if err != nil {
+		return err
+	}
+	undoID, err := backfill.Undo(context.Background(), c, log, entries, time.Now())
+	if err != nil {
+		if undoID != "" {
+			return errors.WithDetails(fmt.Errorf("undo stopped part way: %w", err),
+				fmt.Sprintf("Run 'gmailctl backfill undo %s' again to reverse the rest.", runID))
+		}
+		return err
+	}
+	fmt.Printf("Run %s undone, logged as run %s.\n", runID, undoID)
+	return nil
+}

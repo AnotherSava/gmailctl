@@ -34,7 +34,9 @@ This project then exists to provide to your Gmail filters:
 3. A builtin query simplifier, to keep the size of your filters down (Gmail has
    a limit of 1500 chars per filter);
 4. Ability to review your changes before applying them;
-5. Automatic update of the settings (no manual import) in seconds.
+5. Automatic update of the settings (no manual import) in seconds;
+6. In this fork, running new and changed filters against existing mail, with a
+   dry run and undo (see [docs/backfill.md](docs/backfill.md)).
 
 ## Install
 
@@ -192,6 +194,7 @@ All the available commands (you can also check with `gmailctl help`):
 
 ```
   apply       Apply a configuration file to Gmail settings
+  backfill    Manage filter runs against existing mail
   debug       Shows an annotated version of the configuration
   diff        Shows a diff between the local configuration and Gmail settings
   download    Download filters from Gmail to a local config file
@@ -900,11 +903,17 @@ the other alias.
 
 ### Apply filters to existing emails
 
-gmailctl doesn't support this functionality for security reasons. The project
-currently needs only very basic permissisons, and applying filters to existing
-emails requires full Gmail access. Bugs in gmailctl or in your configuration
-won't screw up your old emails in any way, so this is an important safety
-feature. If you really want to do this, you can manually export your rules with
+This fork can: `gmailctl apply --backfill` runs added and changed filters
+against existing mail, with a separate `gmail.modify` token, a dry run, a run
+log and undo. See [docs/backfill.md](docs/backfill.md).
+
+Upstream gmailctl leaves this out for security reasons: with only the settings
+and labels permissions, bugs in gmailctl or in your configuration cannot change
+your old emails. In this fork that still holds for plain `apply`. With
+`--backfill`, the `gmail.modify` token lets a configuration mistake relabel or
+archive existing mail, which is why every run is logged and can be undone.
+
+Without backfill, you can export your rules with
 `gmailctl export > filters.xml`, upload them by using the Gmail Settings UI and
 select the "apply new filters to existing email" checkbox.
 
@@ -935,6 +944,10 @@ In **Google Auth Platform > Audience**, select **Publish app** to switch to
 **In production** and avoid the testing expiry. Google does not require
 verification for [personal-use apps](https://support.google.com/cloud/answer/13464323),
 but may still show an unverified-app warning when you authorize access.
+
+The `--refresh-expired` flag renews only `token.json`. Every backfill command
+checks its own token in `backfill-token.json` and prints a new sign-in link
+when Google rejects it; see [docs/backfill.md](docs/backfill.md).
 
 If this doesn't help, retry the authorization workflow from the start:
 

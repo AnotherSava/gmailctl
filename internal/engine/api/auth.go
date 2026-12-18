@@ -19,7 +19,16 @@ import (
 // Credentials can be obtained by creating a Desktop app OAuth client in Google Auth Platform:
 // https://console.cloud.google.com/auth/clients.
 func NewAuthenticator(credentials io.Reader) (*Authenticator, error) {
-	cfg, err := clientFromCredentials(credentials)
+	return NewAuthenticatorWithScopes(credentials,
+		gmail.GmailSettingsBasicScope,
+		gmail.GmailLabelsScope,
+	)
+}
+
+// NewAuthenticatorWithScopes is NewAuthenticator for a token with the given
+// OAuth scopes instead of the filter-management ones.
+func NewAuthenticatorWithScopes(credentials io.Reader, scopes ...string) (*Authenticator, error) {
+	cfg, err := clientFromCredentials(credentials, scopes)
 	if err != nil {
 		return nil, fmt.Errorf("creating config from credentials: %w", err)
 	}
@@ -77,15 +86,12 @@ func (a Authenticator) CacheToken(ctx context.Context, authCode string, token io
 	return json.NewEncoder(token).Encode(tok)
 }
 
-func clientFromCredentials(credentials io.Reader) (*oauth2.Config, error) {
+func clientFromCredentials(credentials io.Reader, scopes []string) (*oauth2.Config, error) {
 	credBytes, err := io.ReadAll(credentials)
 	if err != nil {
 		return nil, fmt.Errorf("reading credentials: %w", err)
 	}
-	return google.ConfigFromJSON(credBytes,
-		gmail.GmailSettingsBasicScope,
-		gmail.GmailLabelsScope,
-	)
+	return google.ConfigFromJSON(credBytes, scopes...)
 }
 
 func parseToken(token io.Reader) (*oauth2.Token, error) {
