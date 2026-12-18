@@ -31,14 +31,38 @@ var (
 	applyBackfillDryRun bool
 	applyBackfillMax    int
 	undoYes             bool
+
+	runQueries []string
+	runAll     bool
+	runDryRun  bool
+	runMax     int
 )
 
 var backfillCmd = &cobra.Command{
 	Use:   "backfill",
 	Short: "Manage filter runs against existing mail",
-	Long: `Backfill runs are started by 'gmailctl apply --backfill', which runs
-each added or changed filter against mail already in the mailbox.
-Every run is logged in backfill-log.jsonl in the config directory.`,
+	Long: `Backfill runs filters against mail already in the mailbox.
+'gmailctl apply --backfill' runs each filter the apply adds or changes, and
+'gmailctl backfill run' runs filters already in Gmail. Every run is logged
+in backfill-log.jsonl in the config directory.`,
+}
+
+var backfillRunCmd = &cobra.Command{
+	Use:   "run",
+	Short: "Run filters already in Gmail against existing mail",
+	Long: `The run command runs filters that are already in Gmail against the
+mail already in the mailbox, such as a filter applied without --backfill.
+It reads the filters from Gmail, not from the configuration file.
+
+Select filters with --query, which matches text in a filter's search, or
+run every filter with --all. It shows what would change and asks before
+changing anything.`,
+	Args: cobra.NoArgs,
+	Run: func(*cobra.Command, []string) {
+		if err := backfillExisting(runQueries, runAll, runDryRun, runMax); err != nil {
+			fatal(err)
+		}
+	},
 }
 
 var backfillUndoCmd = &cobra.Command{
@@ -57,6 +81,16 @@ recorded in its log. A message the run did not change is not touched.`,
 func init() {
 	rootCmd.AddCommand(backfillCmd)
 	backfillCmd.AddCommand(backfillUndoCmd)
+	backfillCmd.AddCommand(backfillRunCmd)
+	backfillRunCmd.Flags().StringArrayVarP(&runQueries, "query", "q", nil,
+		"run the filters whose search contains this text, ignoring case (repeatable)")
+	backfillRunCmd.Flags().BoolVar(&runAll, "all", false, "run every filter in Gmail")
+	backfillRunCmd.Flags().BoolVar(&runDryRun, "dry-run", false,
+		"show what would change, without changing anything")
+	backfillRunCmd.Flags().IntVar(&runMax, "max", 1000,
+		"ask before running a filter that matches more messages than this")
+	backfillRunCmd.MarkFlagsOneRequired("query", "all")
+	backfillRunCmd.MarkFlagsMutuallyExclusive("query", "all")
 	backfillUndoCmd.Flags().BoolVarP(&undoYes, "yes", "y", false, "don't ask for confirmation, just undo")
 
 	applyCmd.Flags().BoolVar(&applyBackfill, "backfill", false,
@@ -93,7 +127,7 @@ func backfillDryRun(diff papply.ConfigDiff, upstream papply.GmailConfig) error {
 	}
 	added := diff.FiltersDiff.Added
 	lmap := backfill.DryRunLabelMap(upstream.Labels, added)
-	return runBackfill(c, added, lmap, true)
+	return runBackfill(c, added, lmap, true, applyBackfillMax)
 }
 
 // openBackfillIfRequested authorizes backfill when --backfill is set, and
@@ -116,10 +150,54 @@ func backfillAfterApply(c *backfill.Client, gmailapi *api.GmailAPI, added filter
 	if err != nil {
 		return fmt.Errorf("listing labels: %w", err)
 	}
-	return runBackfill(c, added, exportapi.NewLabelMap(labels), false)
+	return runBackfill(c, added, exportapi.NewLabelMap(labels), false, applyBackfillMax)
 }
 
-func runBackfill(c *backfill.Client, fs filter.Filters, lmap exportapi.LabelMap, dryRun bool) error {
+// backfillExisting runs filters already in Gmail: every one when all is set,
+// otherwise those whose search contains one of queries.
+func backfillExisting(queries []string, all, dryRun bool, limit int) error {
+	gmailapi, err := openAPI()
+	if err != nil {
+		return configurationError(fmt.Errorf("cannot connect to Gmail: %w", err))
+	}
+	upstream, err := upstreamConfig(gmailapi)
+	if err != nil {
+		return err
+	}
+	fs := upstream.Filters
+	if len(fs) == 0 {
+		return errors.New("Gmail has no filters")
+	}
+	if !all {
+		fs = filtersMatching(fs, queries)
+		if len(fs) == 0 {
+			return errors.New("no filter in Gmail has a search containing the given text")
+		}
+	}
+	c, err := openBackfill()
+	if err != nil {
+		return err
+	}
+	return runBackfill(c, fs, exportapi.NewLabelMap(upstream.Labels), dryRun, limit)
+}
+
+func filtersMatching(fs filter.Filters, queries []string) filter.Filters {
+	var res filter.Filters
+	for _, f := range fs {
+		search := strings.ToLower(f.Criteria.ToGmailSearch())
+		for _, q := range queries {
+			if strings.Contains(search, strings.ToLower(q)) {
+				res = append(res, f)
+				break
+			}
+		}
+	}
+	return res
+}
+
+// runBackfill runs fs against existing mail, asking before including a
+// filter that matches more than limit messages.
+func runBackfill(c *backfill.Client, fs filter.Filters, lmap exportapi.LabelMap, dryRun bool, limit int) error {
 	ctx := context.Background()
 	if len(fs) == 0 {
 		fmt.Println("\nBackfill: no added or changed filters.")
@@ -130,12 +208,12 @@ func runBackfill(c *backfill.Client, fs filter.Filters, lmap exportapi.LabelMap,
 	if err != nil {
 		return fmt.Errorf("preparing backfill: %w", err)
 	}
-	fmt.Printf("\nBackfill: searching existing mail for %d added or changed filter(s)...\n", len(targets))
+	fmt.Printf("\nBackfill: searching existing mail for %d filter(s)...\n", len(targets))
 	if err := backfill.FindMatches(ctx, c, targets); err != nil {
 		return err
 	}
 
-	included := selectTargets(targets, dryRun)
+	included := selectTargets(targets, dryRun, limit)
 	if len(included) == 0 {
 		fmt.Println("\nBackfill: nothing to change.")
 		return nil
@@ -150,7 +228,7 @@ func runBackfill(c *backfill.Client, fs filter.Filters, lmap exportapi.LabelMap,
 
 // selectTargets prints each target and returns those to plan: the ones with
 // matches, leaving out the ones over the cap that the user declines.
-func selectTargets(targets []backfill.Target, dryRun bool) []backfill.Target {
+func selectTargets(targets []backfill.Target, dryRun bool, limit int) []backfill.Target {
 	var included []backfill.Target
 	for i, t := range targets {
 		fmt.Printf("\n[%d] %s\n", i+1, t.Query)
@@ -168,12 +246,12 @@ func selectTargets(targets []backfill.Target, dryRun bool) []backfill.Target {
 		if len(t.MessageIDs) == 0 {
 			continue
 		}
-		if len(t.MessageIDs) > applyBackfillMax {
+		if len(t.MessageIDs) > limit {
 			if dryRun {
-				fmt.Printf("    over the cap of %d: a real run asks before including this filter\n", applyBackfillMax)
+				fmt.Printf("    over the cap of %d: a real run asks before including this filter\n", limit)
 				continue
 			}
-			fmt.Printf("    That is over the cap of %d. A filter left out now cannot be backfilled by a later apply.\n", applyBackfillMax)
+			fmt.Printf("    That is over the cap of %d. A filter left out now can run later with 'gmailctl backfill run'.\n", limit)
 			if !askYN(stdin, os.Stdout, "    Include this filter?") {
 				continue
 			}
@@ -197,7 +275,7 @@ func confirmAndExecute(ctx context.Context, c *backfill.Client, plan backfill.Pl
 		return nil
 	}
 	if !askYN(stdin, os.Stdout, "\nApply these changes to existing mail?") {
-		fmt.Println("Backfill skipped. A later apply will not backfill these filters.")
+		fmt.Println("Backfill skipped. 'gmailctl backfill run' can run these filters later.")
 		return nil
 	}
 

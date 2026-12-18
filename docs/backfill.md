@@ -3,8 +3,8 @@
 Gmail applies a filter only to mail that arrives after the filter exists. When
 you add or change a rule, the mail already in your mailbox stays as it was.
 Backfill closes that gap: `gmailctl apply --backfill` runs each filter the apply
-adds against the mail you already have, and logs every change so a run can be
-undone.
+adds against the mail you already have, `gmailctl backfill run` does the same
+for filters already in Gmail, and both log every change so a run can be undone.
 
 This is a feature of this fork. Upstream gmailctl leaves it out on purpose,
 because it needs access to your messages rather than only to your settings.
@@ -64,13 +64,36 @@ It asks two questions:
 A filter that matches more messages than `--backfill-max` (1000 by default)
 gets its own question before it is included. Answering no leaves that filter's
 mail untouched and carries on with the rest. The filter is already in Gmail by
-then, so a later `apply --backfill` will not offer it again; see the
-current-diff limit under [Known limits](#known-limits). The dry run does not
-ask: it marks such a filter as over the cap and leaves it out of the change
-counts.
+then, so a later `apply --backfill` will not offer it again; run it with
+`gmailctl backfill run` instead. The dry run does not ask: it marks such a
+filter as over the cap and leaves it out of the change counts.
 
 A changed filter counts as added, because gmailctl replaces a changed filter
 with a new one. Removed filters are not backfilled.
+
+## Running filters already in Gmail
+
+`apply --backfill` sees only the filters in the current diff. A filter applied
+without `--backfill`, or one whose backfill you declined or that failed, is in
+Gmail from then on, and later diffs do not show it. `gmailctl backfill run`
+runs such filters. It reads them from Gmail, not from your configuration file,
+so a rule you have edited but not applied runs in its applied form.
+
+Pick the filters with `--query`, which selects every filter whose search
+contains the text, ignoring case. Repeat it to pick several. `--all` runs every
+filter in Gmail. Preview with `--dry-run` first:
+
+```
+gmailctl backfill run --query from:deals@shop.example --dry-run
+gmailctl backfill run --query from:deals@shop.example
+```
+
+It shows the same per-filter report as `apply --backfill`, applies the same
+cap, set with `--max`, and asks before changing any mail.
+
+`--all` runs every filter against the whole mailbox, so it also re-applies
+rules to mail you have since moved by hand: a message you moved back to the
+inbox is archived again. Read its dry run before running it.
 
 ## What a backfill does
 
@@ -126,12 +149,6 @@ what is left.
 - **Editing a rule re-runs it.** The edited filter is new to Gmail, so
   `--backfill` runs it against all matching mail again. A message you moved back
   to the inbox after the first run is archived again.
-- **Only the filters in the current diff are backfilled.** A filter applied
-  without `--backfill` is in Gmail from then on, so later diffs do not show it
-  and backfill never runs it. The same holds when you answer no to the
-  over-the-cap question or to "Apply these changes to existing mail?", and
-  when the filter apply succeeds and the backfill step then fails. To backfill
-  such a filter, edit its rule so that gmailctl replaces it.
 - **The search covers the whole mailbox except Spam and Trash**, including mail
   you sent and drafts, and it matches messages one by one rather than whole
   conversations.

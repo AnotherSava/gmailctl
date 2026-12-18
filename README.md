@@ -902,8 +902,9 @@ the other alias.
 ### Apply filters to existing emails
 
 This fork can: `gmailctl apply --backfill` runs added and changed filters
-against existing mail, with a separate `gmail.modify` token, a dry run, a run
-log and undo. See [docs/backfill.md](docs/backfill.md).
+against existing mail, and `gmailctl backfill run` runs filters already in
+Gmail. Both use a separate `gmail.modify` token and have a dry run, a run log
+and undo. See [docs/backfill.md](docs/backfill.md).
 
 Upstream gmailctl leaves this out for security reasons: with only the settings
 and labels permissions, bugs in gmailctl or in your configuration cannot change

@@ -185,3 +185,52 @@ func TestApplyBackfillDeclined(t *testing.T) {
 	assert.Equal(t, []string{"INBOX", "UNREAD"}, env.mb.Labels("m1"))
 	assert.NoFileExists(t, env.logPath)
 }
+
+// applyWithoutBackfill puts the test config's filter in Gmail and leaves the
+// mail as it was.
+func (e backfillEnv) applyWithoutBackfill(t *testing.T) {
+	t.Helper()
+	require.Nil(t, apply(e.cfgPath, false, false))
+	require.Equal(t, []string{"INBOX", "UNREAD"}, e.mb.Labels("m1"))
+}
+
+func TestBackfillRunExistingFilter(t *testing.T) {
+	env := newBackfillEnv(t)
+	env.applyWithoutBackfill(t)
+
+	env.runInput("y\n")
+	require.Nil(t, backfillExisting([]string{"DEALS@shop"}, false, false, 1000))
+
+	lbs, err := env.gapi.ListLabels()
+	require.Nil(t, err)
+	var dealID string
+	for _, l := range lbs {
+		if l.Name == "ads/deal" {
+			dealID = l.ID
+		}
+	}
+	assert.Equal(t, []string{dealID}, env.mb.Labels("m1"))
+	assert.Equal(t, []string{"INBOX", "UNREAD"}, env.mb.Labels("m2"), "unmatched mail is untouched")
+	assert.Len(t, env.runIDs(t), 1)
+}
+
+func TestBackfillRunDryRunChangesNothing(t *testing.T) {
+	env := newBackfillEnv(t)
+	env.applyWithoutBackfill(t)
+
+	env.runInput("")
+	require.Nil(t, backfillExisting(nil, true, true, 1000))
+
+	assert.Equal(t, []string{"INBOX", "UNREAD"}, env.mb.Labels("m1"))
+	assert.Equal(t, 0, env.mb.BatchModifyCalls())
+	assert.NoFileExists(t, env.logPath)
+}
+
+func TestBackfillRunNoMatchingFilter(t *testing.T) {
+	env := newBackfillEnv(t)
+	env.applyWithoutBackfill(t)
+
+	env.runInput("")
+	assert.Error(t, backfillExisting([]string{"nobody@example"}, false, false, 1000))
+	assert.Equal(t, 0, env.mb.BatchModifyCalls())
+}
