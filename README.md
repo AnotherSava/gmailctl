@@ -34,9 +34,7 @@ This project then exists to provide to your Gmail filters:
 3. A builtin query simplifier, to keep the size of your filters down (Gmail has
    a limit of 1500 chars per filter);
 4. Ability to review your changes before applying them;
-5. Automatic update of the settings (no manual import) in seconds;
-6. In this fork, running new and changed filters against existing mail, with a
-   dry run and undo (see [docs/backfill.md](docs/backfill.md)).
+5. Automatic update of the settings (no manual import) in seconds.
 
 ## Install
 
