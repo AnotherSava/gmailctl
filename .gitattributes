@@ -1,0 +1,2 @@
+# Encrypted by transcrypt: Claude project memory, published only as ciphertext in this public fork.
+/.claude/memory/** filter=crypt diff=crypt merge=crypt text=auto eol=lf
