@@ -14,7 +14,9 @@ because it needs access to your messages rather than only to your settings.
 Backfill reads message labels and changes them, which needs the `gmail.modify`
 scope. Plain `apply`, `diff` and `download` keep using `token.json` with the
 narrow `gmail.settings.basic` and `gmail.labels` scopes; backfill keeps its own
-token in `backfill-token.json` in the config directory. Neither ever asks for
+token in `backfill-token.json` in the config directory, or in the
+`GMAILCTL_BACKFILL_TOKEN` environment variable (see
+[credentials-in-doppler.md](credentials-in-doppler.md)). Neither ever asks for
 the full `https://mail.google.com/` scope.
 
 1. In the Google Cloud project behind your `credentials.json`, open **Google Auth
@@ -30,7 +32,7 @@ after seven days. In **Testing** status it does, and it also stops working when
 you revoke gmailctl's access in your Google account. Every backfill command
 checks the token before it changes anything, and when Google rejects it, prints
 a new sign-in link. `gmailctl init --refresh-expired` renews only `token.json`,
-not the backfill token. `gmailctl init --reset` deletes the backfill token
+not the backfill token. `gmailctl init --reset` deletes the backfill token file
 together with the others.
 
 Run backfill on your own computer. A copy of `backfill-token.json` lets

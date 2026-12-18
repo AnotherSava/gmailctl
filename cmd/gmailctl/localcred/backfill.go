@@ -3,7 +3,6 @@ package localcred
 import (
 	"context"
 	"fmt"
-	"os"
 	"path"
 
 	"google.golang.org/api/gmail/v1"
@@ -27,7 +26,7 @@ func (Provider) BackfillService(ctx context.Context, cfgDir string) (*gmail.Serv
 	cpath := credentialsPath(cfgDir)
 	tpath := backfillTokenPath(cfgDir)
 
-	cred, err := os.Open(cpath)
+	cred, err := openSecret(cpath)
 	if err != nil {
 		return nil, errors.WithDetails(fmt.Errorf("opening credentials: %w", err),
 			"Run 'gmailctl init' first.")
@@ -38,14 +37,14 @@ func (Provider) BackfillService(ctx context.Context, cfgDir string) (*gmail.Serv
 		return nil, err
 	}
 
-	if _, err := os.Stat(tpath); os.IsNotExist(err) {
+	if secretMissing(tpath) {
 		fmt.Print(backfillAuthMessage)
 	}
 	return openWorkingToken(ctx, auth, tpath, 0)
 }
 
 func backfillTokenPath(cfgDir string) string {
-	return path.Join(cfgDir, "backfill-token.json")
+	return path.Join(cfgDir, backfillTokenFile)
 }
 
 // Verify that the interface is implemented.

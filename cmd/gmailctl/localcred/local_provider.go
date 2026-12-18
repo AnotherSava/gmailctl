@@ -91,6 +91,9 @@ func (Provider) InitConfig(cfgDir string, port int) error {
 	}
 	_, err = openToken(context.Background(), auth, tpath)
 	if err != nil {
+		if !signInCanFix(err) {
+			return err
+		}
 		stderrPrintf("%v\n\n", err)
 		err = setupToken(auth, tpath, port)
 	}
@@ -132,6 +135,8 @@ func openWorkingToken(ctx context.Context, auth *api.Authenticator, path string,
 			return svc, nil
 		}
 		stderrPrintf("The cached token in %s does not work: %v\n\n", path, err)
+	} else if !signInCanFix(err) {
+		return nil, err
 	}
 	if err := setupToken(auth, path, port); err != nil {
 		return nil, err
@@ -140,7 +145,7 @@ func openWorkingToken(ctx context.Context, auth *api.Authenticator, path string,
 }
 
 func openCredentials(path string) (*api.Authenticator, error) {
-	cred, err := os.Open(path)
+	cred, err := openSecret(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening credentials: %w", err)
 	}
@@ -148,7 +153,7 @@ func openCredentials(path string) (*api.Authenticator, error) {
 }
 
 func openToken(ctx context.Context, auth *api.Authenticator, path string) (*gmail.Service, error) {
-	token, err := os.Open(path)
+	token, err := openSecret(path)
 	if err != nil {
 		return nil, fmt.Errorf("missing or invalid cached token: %w", err)
 	}
@@ -190,11 +195,11 @@ func saveToken(path, authCode string, auth *api.Authenticator) (err error) {
 }
 
 func credentialsPath(cfgDir string) string {
-	return path.Join(cfgDir, "credentials.json")
+	return path.Join(cfgDir, credentialsFile)
 }
 
 func tokenPath(cfgDir string) string {
-	return path.Join(cfgDir, "token.json")
+	return path.Join(cfgDir, tokenFile)
 }
 
 func deleteFile(path string) error {

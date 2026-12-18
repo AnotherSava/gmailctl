@@ -132,6 +132,9 @@ Configuration and credentials are in either:
 - `~/.gmailctl`: The previous default location. If the directory exists `gmailctl` will continue to use it for backward compatibility
 - Custom location: use the `--config` argument.
 
+This fork can also read the credentials from environment variables, so a secret
+manager can hold them; see [docs/credentials-in-doppler.md](docs/credentials-in-doppler.md).
+
 ### Migrate from another solution
 
 If you want to preserve your current filters and migrate to a more sane
