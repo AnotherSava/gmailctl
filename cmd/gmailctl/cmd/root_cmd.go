@@ -58,7 +58,7 @@ func init() {
 	// Cobra supports persistent flags, which, if defined here,
 	// will be global for your application.
 	rootCmd.PersistentFlags().StringVar(&cfgDir, "config", "",
-		fmt.Sprintf("config directory (defaults to $HOME/.gmailctl if it exists, else %s)", xdgCfgDir))
+		fmt.Sprintf("config directory (defaults to the current directory if it has a config.jsonnet, else $HOME/.gmailctl if it exists, else %s)", xdgCfgDir))
 	rootCmd.PersistentFlags().StringVar(&colorFlag, "color", "auto",
 		"whether to enable color output ('always', 'auto' or 'never')")
 	rootCmd.PersistentFlags().Lookup("color").NoOptDefVal = "always"
@@ -68,6 +68,13 @@ func init() {
 func initConfig() {
 	if cfgDir != "" {
 		// Use config file from the flag.
+		return
+	}
+	if dir, ok, err := workingConfigDir(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	} else if ok {
+		cfgDir = dir
 		return
 	}
 	// Find home directory.

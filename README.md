@@ -132,6 +132,11 @@ Configuration and credentials are in either:
 - `~/.gmailctl`: The previous default location. If the directory exists `gmailctl` will continue to use it for backward compatibility
 - Custom location: use the `--config` argument.
 
+This fork looks in the current directory first: when it holds a
+`config.jsonnet`, gmailctl uses it as the config directory, so a config kept
+anywhere, such as a subfolder of another repository, works by running gmailctl
+from that folder. The `--config` argument still takes precedence.
+
 This fork can also read the credentials from environment variables, so a secret
 manager can hold them; see [docs/credentials-in-doppler.md](docs/credentials-in-doppler.md).
 

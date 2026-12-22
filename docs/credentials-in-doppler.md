@@ -21,28 +21,34 @@ Run gmailctl from the config folder under `doppler run`, which sets the
 variables for that one command:
 
 ```bash
-cd ~/.gmailctl
+cd path/to/your/config-folder
 doppler run -- gmailctl diff
 ```
+
+The config folder can be anywhere, a subfolder of another repository included:
+gmailctl uses the current folder when it holds a `config.jsonnet`, and falls
+back to `~/.gmailctl` or the XDG folder only when it does not. The credential
+files, `backfill-log.jsonl` and `gmailctl backfill undo` all follow that folder,
+so run every command from the same one.
 
 Doppler finds the project and config through the folder's binding, which
 `doppler setup --no-interactive` creates once per machine from the
 `doppler.yaml` in your config repository. It also needs a CLI login whose scope
 covers the folder; outside every scope it fails with `you must provide a
-token`. To log in for the config folder alone:
+token`. To log in for the config folder alone, from that folder:
 
 ```bash
-doppler login --scope "$HOME/.gmailctl"
+doppler login --scope "$PWD"
 ```
 
 ## Setting up another machine
 
 1. Clone this fork and run `go install ./cmd/gmailctl`.
 2. [Install the Doppler CLI](https://docs.doppler.com/docs/install-cli).
-3. Clone your config repository to `~/.gmailctl`. gmailctl uses that folder
-   whenever it exists, on every OS.
-4. Run `doppler login --scope "$HOME/.gmailctl"`, the login described above.
-5. In `~/.gmailctl`, run `doppler setup --no-interactive`, then
+3. Clone your config repository to any folder.
+4. In the folder holding `config.jsonnet`, run `doppler login --scope "$PWD"`,
+   the login described above, unless a broader login already covers it.
+5. In the same folder, run `doppler setup --no-interactive`, then
    `doppler run -- gmailctl diff`. An empty diff confirms that both the
    credentials and the config work.
 
