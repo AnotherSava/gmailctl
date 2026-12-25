@@ -14,7 +14,8 @@ import (
 var cfgDir string
 var colorFlag string
 
-// xdgCfgDir is the default config directory, unless the legacy one exists.
+// xdgCfgDir is the default config directory, unless the current directory
+// holds a config.jsonnet or the legacy one exists.
 var xdgCfgDir = path.Join(xdg.ConfigHome, "gmailctl")
 
 // rootCmd is the command run when executing without subcommands.
